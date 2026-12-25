@@ -4,10 +4,10 @@ import Foundation
 import Vision
 import os.log
 
-private let logger = Logger(subsystem: "com.hellpad.app", category: "loadout-grid-reader")
+private nonisolated let logger = Logger(subsystem: "com.hellpad.app", category: "loadout-grid-reader")
 
 #if DEBUG
-    struct LoadoutGridDebugReadyUpOcrCandidate: Identifiable {
+    nonisolated struct LoadoutGridDebugReadyUpOcrCandidate: Identifiable {
         let id = UUID()
         let text: String
         let confidence: Float
@@ -15,7 +15,7 @@ private let logger = Logger(subsystem: "com.hellpad.app", category: "loadout-gri
         let centerDxFromScreenCenter: Int
     }
 
-    struct LoadoutGridDebugCandidate: Identifiable {
+    nonisolated struct LoadoutGridDebugCandidate: Identifiable {
         let id = UUID()
         let name: String
         let distance: Float  // Changed to Float for feature print distances
@@ -27,7 +27,7 @@ private let logger = Logger(subsystem: "com.hellpad.app", category: "loadout-gri
         var fpScore: Double = 0
     }
 
-    struct LoadoutGridDebugMatch: Identifiable {
+    nonisolated struct LoadoutGridDebugMatch: Identifiable {
         let id = UUID()
         let slotIndex: Int
         let rect: CGRect  // The icon rect in the quadrant
@@ -36,7 +36,7 @@ private let logger = Logger(subsystem: "com.hellpad.app", category: "loadout-gri
         var topCandidates: [LoadoutGridDebugCandidate]  // Top 5 matches
     }
 
-    struct LoadoutGridDebugSnapshot {
+    nonisolated struct LoadoutGridDebugSnapshot {
         let timestamp: Date
         let fullCapture: CGImage
         let quadrant: CGImage
@@ -50,7 +50,7 @@ private let logger = Logger(subsystem: "com.hellpad.app", category: "loadout-gri
         var names: [String]
     }
 
-    struct MatchWeights {
+    nonisolated struct MatchWeights {
         var iou: Double = HBConstants.MatchWeightDefaults.iou
         var color: Double = HBConstants.MatchWeightDefaults.color
         var hash: Double = HBConstants.MatchWeightDefaults.hash
@@ -62,7 +62,9 @@ private let logger = Logger(subsystem: "com.hellpad.app", category: "loadout-gri
 
 // MARK: - LoadoutGridReader
 
-final class LoadoutGridReader {
+/// used only from StratagemManager's serial loadout-grid-reader queue (the DEBUG window's weight
+/// sliders also call it from main)
+nonisolated final class LoadoutGridReader: @unchecked Sendable {
 
     private let canonicalStratagemNames: [String]
     private var croppedReferenceIcons: [String: CGImage]?
@@ -707,12 +709,10 @@ final class LoadoutGridReader {
     private var iconFeaturePrints: [(name: String, featurePrint: VNFeaturePrintObservation)]?
 
     /// Reusable Vision request for feature print generation (avoid allocation per call)
-    private lazy var featurePrintRequest: VNGenerateImageFeaturePrintRequest = {
-        VNGenerateImageFeaturePrintRequest()
-    }()
+    private let featurePrintRequest = VNGenerateImageFeaturePrintRequest()
 
     /// Reusable Vision request for OCR (avoid allocation per call)
-    private lazy var textRecognitionRequest: VNRecognizeTextRequest = {
+    private let textRecognitionRequest: VNRecognizeTextRequest = {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false

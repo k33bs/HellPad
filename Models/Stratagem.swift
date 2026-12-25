@@ -1,6 +1,6 @@
 import Foundation
 
-struct Stratagem: Codable, Identifiable, Hashable {
+nonisolated struct Stratagem: Codable, Identifiable, Hashable {
     // identifiable id derived from name. names are unique in stratagems.json, so this gives a stable
     // identity across decodes; the previous `let id = UUID()` was regenerated every decode even
     // though equality and hash were already by name, which made Identifiable inconsistent
@@ -37,7 +37,7 @@ struct Stratagem: Codable, Identifiable, Hashable {
     }
 }
 
-struct Keybind: Codable, Equatable {
+nonisolated struct Keybind: Codable, Equatable {
     var keyCode: String
     var letter: String
 
@@ -47,12 +47,12 @@ struct Keybind: Codable, Equatable {
     }
 }
 
-enum ActivationMode: String, Codable {
+nonisolated enum ActivationMode: String, Codable {
     case hold = "hold"      // Hold super key while pressing directionals
     case toggle = "toggle"  // Press super key once, then press directionals
 }
 
-struct DirectionalKeybinds: Codable {
+nonisolated struct DirectionalKeybinds: Codable {
     var up: Keybind
     var down: Keybind
     var left: Keybind
@@ -72,7 +72,7 @@ struct DirectionalKeybinds: Codable {
     }
 }
 
-struct Loadout: Codable, Identifiable {
+nonisolated struct Loadout: Codable, Identifiable {
     let id: UUID
     var name: String
     var equippedStratagems: [String]  // 8 stratagem names
@@ -87,7 +87,7 @@ struct Loadout: Codable, Identifiable {
 }
 
 /// Wrapper for loadout export files (.hellpad)
-struct LoadoutExport: Codable {
+nonisolated struct LoadoutExport: Codable {
     let version: String
     let loadouts: [Loadout]
 
@@ -97,7 +97,7 @@ struct LoadoutExport: Codable {
     }
 }
 
-struct UserData: Codable {
+nonisolated struct UserData: Codable {
     var equippedStratagems: [String]
     var keybinds: [Keybind]
     var allowedApps: [String]?  // Optional for backwards compatibility

@@ -64,7 +64,7 @@ struct ContentView: View {
                                         stratagemManager.startListeningForKeybind(at: index)
                                         setupKeyMonitor()
                                         startKeybindTimeout()
-                                        logger.debug("Key monitor setup, event tap disabled")
+                                        logger.debug("Key monitor setup, hotkeys passed through")
                                     },
                                     onStratagemClear: {
                                         stratagemManager.clearStratagem(at: index)
@@ -91,7 +91,7 @@ struct ContentView: View {
                         .font(.title)
                         .fontWeight(.bold)
                         .foregroundColor(.black)
-                    Text("Press P to resume")
+                    Text("Press Ctrl+P to resume")
                         .font(.caption)
                         .foregroundColor(.black.opacity(0.8))
                 }
@@ -465,7 +465,7 @@ struct TopAndSidesBorder: Shape {
     var radius: CGFloat
     var inset: CGFloat
 
-    func path(in rect: CGRect) -> Path {
+    nonisolated func path(in rect: CGRect) -> Path {
         var path = Path()
 
         let adjustedRect = rect.insetBy(dx: inset, dy: inset)

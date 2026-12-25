@@ -2,17 +2,17 @@ import AppKit
 import os.log
 
 // logger for icon load failures, replaces ad-hoc print() so output is consistent with the rest of the app
-private let logger = Logger(subsystem: "com.hellpad.app", category: "icons")
+private nonisolated let logger = Logger(subsystem: "com.hellpad.app", category: "icons")
 
 // Image cache for stratagem icons
 // the cache is read from main (views) and from LoadoutGridReader's background queue.
 // the bare Dictionary was a data race; an NSLock around reads/writes makes it safe.
 // note: two threads asking for the same slug at the same time may both load it once
 // (we only lock the dictionary access, not the disk read) — wasteful but harmless.
-private let stratagemIconCacheLock = NSLock()
-private var stratagemIconCache = [String: NSImage]()
+private nonisolated let stratagemIconCacheLock = NSLock()
+private nonisolated(unsafe) var stratagemIconCache = [String: NSImage]()
 
-extension NSImage {
+nonisolated extension NSImage {
     static func stratagemIcon(named name: String) -> NSImage? {
         // Convert stratagem name to slug (matches icon filename format)
         let slug = name.slugified()
@@ -44,7 +44,7 @@ extension NSImage {
     }
 }
 
-extension String {
+nonisolated extension String {
     func slugified() -> String {
         // Match generator's toKebabCase: remove special chars, then replace spaces with hyphens
         return self

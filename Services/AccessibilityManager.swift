@@ -12,17 +12,12 @@ class AccessibilityManager {
 
     private init() {}
 
-    deinit {
-        // stop polling if the singleton is ever torn down
-        permissionPollTimer?.invalidate()
-    }
-
     func checkAccessibilityPermission() -> Bool {
         return AXIsProcessTrusted()
     }
 
     func requestAccessibilityPermission() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        let options = ["AXTrustedCheckOptionPrompt": true]  // kAXTrustedCheckOptionPrompt, a global var Swift 6 rejects
         AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 
@@ -57,7 +52,7 @@ class AccessibilityManager {
         }
     }
 
-    func ensureAccessibilityPermission(onSuccess: @escaping () -> Void) {
+    func ensureAccessibilityPermission(onSuccess: @escaping @MainActor @Sendable () -> Void) {
         if checkAccessibilityPermission() {
             logger.info("Accessibility permission already granted")
             onSuccess()
@@ -74,16 +69,15 @@ class AccessibilityManager {
 
             // poll every second; store the timer so it can be cancelled on teardown
             permissionPollTimer?.invalidate()
-            permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
-                guard let self else {
-                    timer.invalidate()
-                    return
-                }
-                if self.checkAccessibilityPermission() {
-                    logger.info("Accessibility permission granted!")
-                    timer.invalidate()
-                    self.permissionPollTimer = nil
-                    onSuccess()
+            permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
+                // scheduled on the main run loop, so this always runs on main
+                MainActor.assumeIsolated {
+                    if self.checkAccessibilityPermission() {
+                        logger.info("Accessibility permission granted!")
+                        self.permissionPollTimer?.invalidate()
+                        self.permissionPollTimer = nil
+                        onSuccess()
+                    }
                 }
             }
         }

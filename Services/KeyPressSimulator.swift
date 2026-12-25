@@ -1,8 +1,7 @@
 import Foundation
 import CoreGraphics
-import AppKit
 
-class KeyPressSimulator {
+nonisolated final class KeyPressSimulator: Sendable {
     // grouped each modifier as a left+right pair so the relationship is obvious
     private let modifierKeyCodes: [CGKeyCode: CGEventFlags] = [
         // control
@@ -72,16 +71,16 @@ class KeyPressSimulator {
     private func buildDirectionKeyCodeMap(from directionalKeys: DirectionalKeybinds) -> [String: CGKeyCode] {
         var map: [String: CGKeyCode] = [:]
 
-        if let code = hexStringToKeyCode(directionalKeys.up.keyCode) {
+        if let code = Self.keyCode(fromHex: directionalKeys.up.keyCode) {
             map["W"] = code  // "W" in sequence maps to user's up key
         }
-        if let code = hexStringToKeyCode(directionalKeys.down.keyCode) {
+        if let code = Self.keyCode(fromHex: directionalKeys.down.keyCode) {
             map["S"] = code  // "S" in sequence maps to user's down key
         }
-        if let code = hexStringToKeyCode(directionalKeys.left.keyCode) {
+        if let code = Self.keyCode(fromHex: directionalKeys.left.keyCode) {
             map["A"] = code  // "A" in sequence maps to user's left key
         }
-        if let code = hexStringToKeyCode(directionalKeys.right.keyCode) {
+        if let code = Self.keyCode(fromHex: directionalKeys.right.keyCode) {
             map["D"] = code  // "D" in sequence maps to user's right key
         }
 
@@ -117,25 +116,9 @@ class KeyPressSimulator {
         keyUp?.post(tap: .cghidEventTap)
     }
 
-    func hexStringToKeyCode(_ hexString: String) -> CGKeyCode? {
+    static func keyCode(fromHex hexString: String) -> CGKeyCode? {
         let cleanHex = hexString.replacingOccurrences(of: "0x", with: "")
         guard let value = UInt16(cleanHex, radix: 16) else { return nil }
         return CGKeyCode(value)
-    }
-}
-
-// Extension to check app activity
-extension KeyPressSimulator {
-    func isAllowedAppActive(allowedApps: [String]) -> Bool {
-        // Use NSWorkspace to get the frontmost application
-        guard let frontmostApp = NSWorkspace.shared.frontmostApplication,
-              let appName = frontmostApp.localizedName else {
-            return false
-        }
-
-        // Check if frontmost app name contains any of the allowed app names (case-insensitive)
-        return allowedApps.contains(where: { allowedName in
-            appName.localizedCaseInsensitiveContains(allowedName)
-        })
     }
 }

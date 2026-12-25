@@ -44,33 +44,20 @@ class StratagemManager: ObservableObject {
             (identifier: voice.identifier, name: voice.name)
         }.sorted { $0.name < $1.name }
     }()
-    private var comboExecutionSemaphore: DispatchSemaphore?
-    private let stratagemExecutionQueue = DispatchQueue(
-        label: "com.hellpad.stratagem-execution", qos: .userInitiated)
-    private let keyCodeLock = NSLock()
-    private let pauseStateLock = NSLock()
-    private let comboStateLock = NSLock()
-    private let executingLock = NSLock()
-    private var _isExecutingFlag = false  // Thread-safe flag for immediate checking
-    private let appActiveLock = NSLock()
-    private var _isAllowedAppActive = false  // Cached app state to avoid IPC in event tap
     private var appObserver: NSObjectProtocol?
-    private let eventTapManager = EventTapManager()
-    private let keySimulator = KeyPressSimulator()
-    // derived from allStratagems on every read; removes the duplicate stored dictionary that
-    // previously had to be kept in sync inside loadStratagems()
-    private var stratagemLookup: [String: Stratagem] {
-        Dictionary(uniqueKeysWithValues: allStratagems.map { ($0.name, $0) })
+    // owns the hotkey thread and all state it shares; reports back through handleHotkeyEvent
+    private lazy var eventTapManager = EventTapManager { [weak self] event in
+        self?.handleHotkeyEvent(event)
     }
+    // built together with allStratagems in loadStratagems()
+    private var stratagemLookup: [String: Stratagem] = [:]
     private var userDataURL: URL?
-    private var keyCodeToSlotIndex: [CGKeyCode: Int] = [:]
 
     private lazy var loadoutGridReader: LoadoutGridReader = {
         LoadoutGridReader(canonicalStratagemNames: self.allStratagems.map { $0.name })
     }()
     private let loadoutGridReaderQueue = DispatchQueue(
         label: "com.hellpad.loadout-grid-reader", qos: .userInitiated)
-    private let loadoutGridReaderLock = NSLock()
     private var isLoadoutGridReaderRunning = false
 
     #if DEBUG
@@ -82,13 +69,8 @@ class StratagemManager: ObservableObject {
         loadStratagems()
         loadUserData()
         setupAppObserver()
-        setupHotkeys()
-    }
-
-    deinit {
-        if let appObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(appObserver)
-        }
+        updateHotkeyConfig()
+        eventTapManager.start()
     }
 
     func recordRecentStratagem(name: String) {
@@ -108,41 +90,19 @@ class StratagemManager: ObservableObject {
         stratagemLookup[stratagemName]?.short ?? stratagemName
     }
 
-    private func isHellPadFrontmost() -> Bool {
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
-            return frontmost?.bundleIdentifier == bundleId
-        }
-        // fallback to shared appName constant when bundle id isn't available
-        return frontmost?.localizedName == HBConstants.appName
-    }
-
+    // the hotkey thread reads the frontmost app's name on every hotkey. NSRunningApplication is
+    // documented as thread safe, NSWorkspace isn't, so main tracks the app and hands it over.
     private func setupAppObserver() {
-        // Cache active app state to avoid IPC calls in event tap callback
-        let updateAppState = { [weak self] in
-            guard let self = self else { return }
-            let isActive = self.keySimulator.isAllowedAppActive(allowedApps: self.allowedApps)
-            self.appActiveLock.lock()
-            self._isAllowedAppActive = isActive
-            self.appActiveLock.unlock()
-        }
-
-        // Initial check
-        updateAppState()
-
-        // Observe app activation changes
+        eventTapManager.setFrontmostApp(NSWorkspace.shared.frontmostApplication)
         appObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
-        ) { _ in updateAppState() }
-    }
-
-    private func updateCachedAppState() {
-        let isActive = keySimulator.isAllowedAppActive(allowedApps: allowedApps)
-        appActiveLock.lock()
-        _isAllowedAppActive = isActive
-        appActiveLock.unlock()
+        ) { [eventTapManager] notification in
+            eventTapManager.setFrontmostApp(
+                notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                    ?? NSWorkspace.shared.frontmostApplication)
+        }
     }
 
     private func setupUserDataDirectory() {
@@ -212,6 +172,8 @@ class StratagemManager: ObservableObject {
 
         // sort by category order (Common, Objectives, Offensive, Supply, Defense)
         allStratagems = stratagems.sorted { $0.categorySortIndex < $1.categorySortIndex }
+        // the installer rejects duplicate names; tolerate them here anyway rather than crash on launch
+        stratagemLookup = Dictionary(stratagems.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func loadUserData() {
@@ -286,229 +248,67 @@ class StratagemManager: ObservableObject {
         recentStratagemNames = []
     }
 
-    func setupHotkeys() {
-        // Map key codes to their slot positions
-        do {
-            keyCodeLock.lock()
-            defer { keyCodeLock.unlock() }
-            keyCodeToSlotIndex.removeAll()
-            for (index, keybind) in keybinds.enumerated() {
-                if let keyCode = keySimulator.hexStringToKeyCode(keybind.keyCode) {
-                    keyCodeToSlotIndex[keyCode] = index
-                }
+    /// hands the hotkey thread a fresh copy of everything it needs. called on launch and from
+    /// saveUserData(), which every settings change goes through.
+    private func updateHotkeyConfig() {
+        var config = HotkeyConfig()
+        config.slots = equippedStratagems.map { name in
+            stratagemLookup[name].map { HotkeyConfig.Slot(name: $0.name, sequence: $0.sequence) }
+        }
+        for (index, keybind) in keybinds.enumerated() where index < equippedStratagems.count {
+            if let keyCode = KeyPressSimulator.keyCode(fromHex: keybind.keyCode) {
+                config.slotForKey[keyCode] = index
             }
         }
+        config.comboKey = KeyPressSimulator.keyCode(fromHex: comboKey.keyCode)
+        config.loadoutKey = KeyPressSimulator.keyCode(fromHex: loadoutKey.keyCode)
+        config.superKey = KeyPressSimulator.keyCode(fromHex: superKey.keyCode)
+        config.directionalKeys = directionalKeys
+        config.activationMode = activationMode
+        config.allowedApps = allowedApps
+        eventTapManager.update(config)
+    }
 
-        // Set the configurable combo key code
-        if let comboKeyCode = keySimulator.hexStringToKeyCode(comboKey.keyCode) {
-            eventTapManager.comboKeyCode = comboKeyCode
+    private func handleHotkeyEvent(_ event: HotkeyEvent) {
+        switch event {
+        case .fired(let slot):
+            flashingSlotIndex = slot
+            DispatchQueue.main.asyncAfter(deadline: .now() + HBConstants.Timing.flashDuration) {
+                self.flashingSlotIndex = nil
+            }
+        case .comboQueue(let slots):
+            comboQueue = slots
+        case .comboRunning(let isRunning):
+            isExecutingCombo = isRunning
+        case .paused(let paused):
+            isPaused = paused
+        case .switchLoadout(let index):
+            guard index < loadouts.count else {
+                logger.debug("No loadout at index \(index + 1)")
+                return
+            }
+            loadLoadout(id: loadouts[index].id)
+        case .readLoadoutGrid:
+            triggerLoadoutGridRead()
         }
-
-        // Listen for keypresses globally
-        eventTapManager.onKeyPressed = {
-            [weak self] (keyCode: CGKeyCode, isComboKeyHeld: Bool, isCtrlHeld: Bool) -> Bool in
-            guard let self = self else { return false }
-
-            // ComboKey+ESC cancels any active combo
-            if keyCode == HBConstants.KeyCode.escape && isComboKeyHeld {
-                if self.keySimulator.isAllowedAppActive(allowedApps: self.allowedApps) {
-                    self.comboStateLock.lock()
-                    let isExecuting = self.isExecutingCombo
-                    self.comboStateLock.unlock()
-
-                    // Check and clear combo queue on main thread
-                    DispatchQueue.main.async {
-                        if !self.comboQueue.isEmpty || isExecuting {
-                            logger.debug("Combo cancelled")
-                            self.comboQueue.removeAll()
-
-                            // Stop the combo if it's running
-                            if isExecuting {
-                                self.comboStateLock.lock()
-                                self.isExecutingCombo = false
-                                self.comboStateLock.unlock()
-                                self.comboExecutionSemaphore?.signal()
-                            }
-                        }
-                    }
-                    return true
-                }
-            }
-
-            // Ctrl+P toggles pause state - only in allowed apps
-            if keyCode == HBConstants.KeyCode.pause && isCtrlHeld {
-                if self.keySimulator.isAllowedAppActive(allowedApps: self.allowedApps) {
-                    DispatchQueue.main.async {
-                        self.pauseStateLock.lock()
-                        self.isPaused.toggle()
-                        let newState = self.isPaused
-                        self.pauseStateLock.unlock()
-                        logger.info("HellPad \(newState ? "PAUSED" : "ACTIVE")")
-                    }
-                    return true
-                }
-            }
-
-            // Loadout key + number (1-9) switches loadouts
-            if let loadoutKeyCode = self.keySimulator.hexStringToKeyCode(self.loadoutKey.keyCode),
-                CGEventSource.keyState(.hidSystemState, key: loadoutKeyCode)
-            {
-                if keyCode == HBConstants.KeyCode.zero {
-                    if self.keySimulator.isAllowedAppActive(allowedApps: self.allowedApps)
-                        || self.isHellPadFrontmost()
-                    {
-                        self.triggerLoadoutGridRead()
-                        return true
-                    }
-                }
-
-                if let loadoutIndex = HBConstants.KeyCode.loadoutIndex(for: keyCode) {
-                    if self.keySimulator.isAllowedAppActive(allowedApps: self.allowedApps)
-                        || self.isHellPadFrontmost()
-                    {
-                        DispatchQueue.main.async {
-                            if loadoutIndex < self.loadouts.count {
-                                let loadout = self.loadouts[loadoutIndex]
-                                self.loadLoadout(id: loadout.id)
-                                logger.info(
-                                    "Switched to loadout \(loadoutIndex + 1): \(loadout.name)")
-                            } else {
-                                logger.debug("No loadout at index \(loadoutIndex + 1)")
-                            }
-                        }
-                        return true
-                    }
-                }
-            }
-
-            // When paused, let all keys through normally
-            self.pauseStateLock.lock()
-            let currentlyPaused = self.isPaused
-            self.pauseStateLock.unlock()
-            if currentlyPaused {
-                return false
-            }
-
-            // Check if this is one of our assigned hotkeys
-            self.keyCodeLock.lock()
-            let slotIndex = self.keyCodeToSlotIndex[keyCode]
-            self.keyCodeLock.unlock()
-
-            // Check if this is the combo key itself being pressed
-            let comboKeyCode = self.keySimulator.hexStringToKeyCode(self.comboKey.keyCode)
-            let isComboKey = (comboKeyCode != nil && keyCode == comboKeyCode!)
-
-            guard let slotIndex = slotIndex else {
-                // Not our hotkey - but if it's the combo key in an allowed app, consume it
-                if isComboKey && self.keySimulator.isAllowedAppActive(allowedApps: self.allowedApps)
-                {
-                    return true  // Consume combo key press to prevent typing
-                }
-                return false  // Not our key, pass it through
-            }
-
-            // Block hotkeys while stratagem is executing (use lock-protected flag)
-            self.executingLock.lock()
-            let isExecuting = self._isExecutingFlag
-            self.executingLock.unlock()
-            if isExecuting {
-                return true  // Consume but ignore
-            }
-
-            // Only consume the key if an allowed app is active
-            if self.keySimulator.isAllowedAppActive(allowedApps: self.allowedApps) {
-                // Check if the configured Super Key is PHYSICALLY held (manual menu interaction)
-                // Use .hidSystemState to ignore virtual key state from our simulated events
-                if let superKeyCode = self.keySimulator.hexStringToKeyCode(self.superKey.keyCode) {
-                    let isSuperKeyHeld = CGEventSource.keyState(.hidSystemState, key: superKeyCode)
-                    if isSuperKeyHeld {
-                        return false
-                    }
-                }
-
-                if isComboKeyHeld {
-                    // ComboKey+key adds to combo queue (main thread for @Published property)
-                    DispatchQueue.main.async {
-                        if !self.comboQueue.contains(slotIndex) {
-                            self.comboQueue.append(slotIndex)
-                            logger.debug("Added slot \(slotIndex) to combo")
-                        } else {
-                            logger.debug("Slot \(slotIndex) already in combo")
-                        }
-                    }
-                } else {
-                    // Plain keypress triggers the stratagem immediately
-                    self.handleHotkeyPressed(slotIndex: slotIndex)
-                }
-                return true
-            } else {
-                return false
-            }
-        }
-
-        // When combo key is released, execute the queued combo
-        eventTapManager.onComboKeyReleased = { [weak self] in
-            guard let self = self else { return }
-
-            self.comboStateLock.lock()
-            let isExecuting = self.isExecutingCombo
-            self.comboStateLock.unlock()
-
-            if isExecuting { return }
-
-            // Access comboQueue on main thread
-            DispatchQueue.main.async {
-                if !self.comboQueue.isEmpty {
-                    logger.info("Starting combo with \(self.comboQueue.count) stratagems")
-                    let queuedSlots = self.comboQueue
-                    self.comboQueue.removeAll()
-
-                    self.comboStateLock.lock()
-                    self.isExecutingCombo = true
-                    self.comboStateLock.unlock()
-
-                    // Short delay lets Ctrl key fully release before we start
-                    DispatchQueue.main.asyncAfter(
-                        deadline: .now() + HBConstants.Timing.ctrlReleaseDelay
-                    ) {
-                        self.executeCombo(slots: queuedSlots)
-                    }
-                }
-            }
-        }
-
-        // Listen for mouse clicks while combo is running
-        eventTapManager.onMouseClicked = { [weak self] in
-            guard let self = self else { return }
-            // Player clicked, continue to next stratagem
-            self.comboExecutionSemaphore?.signal()
-        }
-
-        eventTapManager.setupEventTap()
     }
 
     private func triggerLoadoutGridRead() {
-        loadoutGridReaderQueue.async {
-            self.loadoutGridReaderLock.lock()
-            if self.isLoadoutGridReaderRunning {
-                self.loadoutGridReaderLock.unlock()
-                return
-            }
-            self.isLoadoutGridReaderRunning = true
-            self.loadoutGridReaderLock.unlock()
+        guard !isLoadoutGridReaderRunning else { return }
+        isLoadoutGridReaderRunning = true
+        let reader = loadoutGridReader
 
+        loadoutGridReaderQueue.async {
             defer {
-                self.loadoutGridReaderLock.lock()
-                self.isLoadoutGridReaderRunning = false
-                self.loadoutGridReaderLock.unlock()
+                DispatchQueue.main.async { self.isLoadoutGridReaderRunning = false }
             }
 
             #if DEBUG
                 DispatchQueue.main.async {
-                    self.loadoutGridDebugWindowController.loadoutGridReader = self.loadoutGridReader
+                    self.loadoutGridDebugWindowController.loadoutGridReader = reader
                     self.loadoutGridDebugWindowController.show()
                 }
-                let debugSnapshot = self.loadoutGridReader.readMissionStratagemDebug()
+                let debugSnapshot = reader.readMissionStratagemDebug()
                 if let debugSnapshot {
                     DispatchQueue.main.async {
                         self.loadoutGridDebugWindowController.setSnapshot(debugSnapshot)
@@ -516,7 +316,7 @@ class StratagemManager: ObservableObject {
                 }
                 let names = debugSnapshot?.names
             #else
-                let names = self.loadoutGridReader.readMissionStratagemNames()
+                let names = reader.readMissionStratagemNames()
             #endif
 
             guard let names, names.count >= 4 else { return }
@@ -546,159 +346,6 @@ class StratagemManager: ObservableObject {
         }
     }
 
-    private func executeCombo(slots: [Int]) {
-        logger.info("Executing combo sequence")
-
-        // Capture configuration on main thread to avoid race conditions
-        let capturedStratagems = self.equippedStratagems
-        let capturedSuperKey = self.superKey
-        let capturedDirectionalKeys = self.directionalKeys
-        let capturedActivationMode = self.activationMode
-        let capturedStratagemLookup = self.stratagemLookup
-
-        comboExecutionSemaphore = DispatchSemaphore(value: 0)
-
-        // Block hotkey input during combo execution (lock-protected flag)
-        executingLock.lock()
-        _isExecutingFlag = true
-        executingLock.unlock()
-
-        // Update UI
-        // Execute all stratagems in sequence on serial queue
-        stratagemExecutionQueue.async {
-            for (index, slotIndex) in slots.enumerated() {
-                // Check if combo was cancelled (thread-safe read)
-                self.comboStateLock.lock()
-                let isExecuting = self.isExecutingCombo
-                self.comboStateLock.unlock()
-
-                if !isExecuting {
-                    logger.info("Combo execution cancelled")
-                    break
-                }
-
-                self.executeStratagemAtSlotWithConfig(
-                    slotIndex: slotIndex,
-                    equippedStratagems: capturedStratagems,
-                    stratagemLookup: capturedStratagemLookup,
-                    superKey: capturedSuperKey,
-                    directionalKeys: capturedDirectionalKeys,
-                    activationMode: capturedActivationMode
-                )
-
-                // Wait for player to throw this stratagem before continuing
-                if index < slots.count - 1 {
-                    // Drain any clicks that happened during stratagem execution
-                    while self.comboExecutionSemaphore?.wait(timeout: .now()) == .success {}
-
-                    logger.debug("Waiting for click to throw...")
-                    // Give player 3 seconds to click
-                    let result = self.comboExecutionSemaphore?.wait(
-                        timeout: .now() + HBConstants.Timing.comboWaitTimeout)
-
-                    // Check again if cancelled during wait (thread-safe read)
-                    self.comboStateLock.lock()
-                    let stillExecuting = self.isExecutingCombo
-                    self.comboStateLock.unlock()
-
-                    if !stillExecuting {
-                        logger.info("Combo cancelled")
-                        break
-                    }
-
-                    if result == .timedOut {
-                        logger.info("Combo timed out, stopping")
-                        break
-                    }
-                    logger.debug("Click detected, continuing combo")
-                    usleep(HBConstants.Timing.afterMouseClick)
-                }
-            }
-
-            // Clear lock-protected flag immediately (no queue dependency)
-            self.executingLock.lock()
-            self._isExecutingFlag = false
-            self.executingLock.unlock()
-
-            // Update UI on main thread
-            DispatchQueue.main.async {
-                self.comboStateLock.lock()
-                self.isExecutingCombo = false
-                self.comboStateLock.unlock()
-            }
-            self.comboExecutionSemaphore = nil
-        }
-    }
-
-    // Thread-safe version that uses captured config values
-    private func executeStratagemAtSlotWithConfig(
-        slotIndex: Int,
-        equippedStratagems: [String],
-        stratagemLookup: [String: Stratagem],
-        superKey: Keybind,
-        directionalKeys: DirectionalKeybinds,
-        activationMode: ActivationMode
-    ) {
-        guard slotIndex < equippedStratagems.count else { return }
-
-        let stratagemName = equippedStratagems[slotIndex]
-        guard let stratagem = stratagemLookup[stratagemName],
-            let superKeyCode = keySimulator.hexStringToKeyCode(superKey.keyCode)
-        else {
-            return
-        }
-
-        logger.info("Executing stratagem: \(stratagemName)")
-        keySimulator.executeStratagem(
-            sequence: stratagem.sequence,
-            superKeyCode: superKeyCode,
-            directionalKeys: directionalKeys,
-            activationMode: activationMode
-        )
-    }
-
-    private func handleHotkeyPressed(slotIndex: Int) {
-        logger.debug("Activating slot \(slotIndex)")
-
-        guard slotIndex < equippedStratagems.count else { return }
-
-        // Block immediately with lock-protected flag (thread-safe, no queue dependency)
-        executingLock.lock()
-        _isExecutingFlag = true
-        executingLock.unlock()
-        flashingSlotIndex = slotIndex
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + HBConstants.Timing.flashDuration) {
-            self.flashingSlotIndex = nil
-        }
-
-        // Execute on serial queue to prevent interleaving
-        stratagemExecutionQueue.async {
-            self.executeStratagemAtSlot(slotIndex: slotIndex)
-
-            // Clear lock-protected flag immediately (no queue dependency)
-            self.executingLock.lock()
-            self._isExecutingFlag = false
-            self.executingLock.unlock()
-
-            // Update UI on main thread
-        }
-    }
-
-    private func executeStratagemAtSlot(slotIndex: Int) {
-        // route the single-fire path through the snapshot variant so both paths share one
-        // implementation. previously this function duplicated executeStratagemAtSlotWithConfig
-        // and the two could silently drift apart.
-        executeStratagemAtSlotWithConfig(
-            slotIndex: slotIndex,
-            equippedStratagems: equippedStratagems,
-            stratagemLookup: stratagemLookup,
-            superKey: superKey,
-            directionalKeys: directionalKeys,
-            activationMode: activationMode
-        )
-    }
-
     func updateEquippedStratagem(at index: Int, with stratagemName: String) {
         guard index < equippedStratagems.count else { return }
         equippedStratagems[index] = stratagemName
@@ -708,8 +355,8 @@ class StratagemManager: ObservableObject {
 
     func startListeningForKeybind(at index: Int) {
         guard index < keybinds.count else { return }
-        // Temporarily disable event tap while listening to avoid conflicts
-        eventTapManager.disable()
+        // let every key through while listening to avoid conflicts
+        eventTapManager.setPassThrough(true)
         logger.debug("Listening for new key on slot \(index)")
     }
 
@@ -720,8 +367,7 @@ class StratagemManager: ObservableObject {
         keybinds[index] = Keybind(keyCode: keyCode, letter: letter)
         activeLoadoutId = nil  // Mark as dirty - config modified
 
-        // Re-setup event tap with new keybinds
-        setupHotkeys()
+        eventTapManager.setPassThrough(false)
         logger.info("Slot \(index) rebound to '\(letter)'")
 
         saveUserData()
@@ -734,8 +380,7 @@ class StratagemManager: ObservableObject {
         keybinds[index] = Keybind(keyCode: "", letter: "")
         activeLoadoutId = nil  // Mark as dirty - config modified
 
-        // Re-setup event tap with new keybinds
-        setupHotkeys()
+        eventTapManager.setPassThrough(false)
         logger.info("Slot \(index) keybind cleared")
 
         saveUserData()
@@ -753,17 +398,17 @@ class StratagemManager: ObservableObject {
     }
 
     func cancelKeybindListening() {
-        // Re-enable event tap after cancel
-        setupHotkeys()
+        eventTapManager.setPassThrough(false)
         logger.debug("Rebind cancelled")
     }
 
     func saveAllSettings() {
         saveUserData()
-        updateCachedAppState()  // Refresh cache in case allowed apps changed
     }
 
     private func saveUserData() {
+        updateHotkeyConfig()
+
         // Save to Application Support, not bundle
         let userData = UserData(
             equippedStratagems: equippedStratagems,
@@ -832,7 +477,6 @@ class StratagemManager: ObservableObject {
     func updateComboKey(keyCode: String, letter: String) {
         comboKey = Keybind(keyCode: keyCode, letter: letter)
         saveUserData()
-        setupHotkeys()  // Re-setup to use new combo key
         logger.info("Combo key updated to '\(letter)'")
     }
 
@@ -878,8 +522,7 @@ class StratagemManager: ObservableObject {
         keybinds = loadout.keybinds
         activeLoadoutId = id
 
-        // Re-setup hotkeys since keybinds changed
-        setupHotkeys()
+        eventTapManager.setPassThrough(false)
         saveUserData()
         logger.info("Loaded loadout: \(loadout.name)")
 

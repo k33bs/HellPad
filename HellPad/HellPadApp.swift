@@ -29,6 +29,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var stratagemManager: StratagemManager?
     var stratagemDataController: StratagemDataController?
     private var updatePromptPanel: NSPanel?
+    private var backgroundActivity: NSObjectProtocol?
 
     // loadout menu management has been extracted into LoadoutMenuController.
     // we still hold the separator references so we can hand them to the controller
@@ -40,7 +41,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
             StratagemDataStore.runSelfChecks()
+            EventTapManager.runSelfChecks()
         #endif
+
+        // HellPad usually sits behind the game, where App Nap would throttle it
+        backgroundActivity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Global hotkeys")
 
         // Hide from dock
         NSApp.setActivationPolicy(.accessory)
@@ -88,7 +94,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         AccessibilityManager.shared.ensureAccessibilityPermission {
             self.createFloatingWindow()
             self.setupLoadoutMenuController()
-            self.checkForStratagemUpdateOnLaunch()
+            self.checkForUpdatesOnLaunch()
         }
     }
 
@@ -123,7 +129,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func showAbout() {
         let alert = NSAlert()
-        alert.messageText = "\(HBConstants.appName) v1.2.1"
+        alert.messageText = "\(HBConstants.appName) v\(HBConstants.appVersion)"
         alert.informativeText = """
         A native macOS application for executing HELLDIVERS™ 2 stratagems via customizable hotkeys.
 
@@ -231,37 +237,51 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    // MARK: - Stratagem data updates
+    // MARK: - Updates
 
-    /// one check per launch. offline / API errors are logged by the controller and never prompt.
-    private func checkForStratagemUpdateOnLaunch() {
+    /// one check per launch, for HellPad itself and the stratagem data. offline / API errors are
+    /// logged by the controller and never prompt.
+    private func checkForUpdatesOnLaunch() {
         guard let controller = stratagemDataController else { return }
         Task { @MainActor in
-            if let release = await controller.checkForUpdate() {
-                self.promptForStratagemUpdate(release)
+            async let appUpdate = controller.checkForAppUpdate()
+            async let release = controller.checkForUpdate()
+            var found = await (app: appUpdate, data: release)
+            // announce each HellPad version once, not on every launch
+            let announcedKey = "announcedAppVersion"
+            if let version = found.app?.version.description {
+                if UserDefaults.standard.string(forKey: announcedKey) == version {
+                    found.app = nil
+                } else {
+                    UserDefaults.standard.set(version, forKey: announcedKey)
+                }
+            }
+            if found.app != nil || found.data != nil {
+                self.promptForUpdate(app: found.app, data: found.data)
             }
         }
     }
 
     /// non-activating floating panel: visible over the game, never steals focus, never blocks
     /// the run loop — the event tap keeps firing while it is up. `orderFront`, not `makeKey`.
-    private func promptForStratagemUpdate(_ release: StratagemRelease) {
+    private func promptForUpdate(app: AppUpdate?, data: StratagemRelease?) {
         guard let controller = stratagemDataController else { return }
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 320),
-            styleMask: [.titled, .closable, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.title = "Stratagem Data Update"
-        panel.level = .floating
-        panel.isReleasedWhenClosed = false
-        panel.contentView = NSHostingView(
-            rootView: StratagemUpdatePromptView(release: release, controller: controller) { [weak self] in
+        let content = NSHostingView(
+            rootView: UpdatePromptView(appUpdate: app, release: data, controller: controller) { [weak self] in
                 self?.updatePromptPanel?.close()
                 self?.updatePromptPanel = nil
             }
         )
+        let panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: content.fittingSize),
+            styleMask: [.titled, .closable, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Update Available"
+        panel.level = .floating
+        panel.isReleasedWhenClosed = false
+        panel.contentView = content
         panel.center()
         updatePromptPanel = panel
         panel.orderFront(nil)
@@ -472,48 +492,76 @@ final class LoadoutMenuController: NSObject {
     }
 }
 
-// MARK: - StratagemUpdatePromptView
+// MARK: - UpdatePromptView
 
-/// contents of the startup update panel: release notes + Update Now / Later
-struct StratagemUpdatePromptView: View {
-    let release: StratagemRelease
+/// contents of the startup update panel: a newer HellPad, newer stratagem data, or both
+struct UpdatePromptView: View {
+    let appUpdate: AppUpdate?
+    let release: StratagemRelease?
     @ObservedObject var controller: StratagemDataController
     let onDismiss: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Stratagem data \(release.version.description) available")
-                .font(.headline)
-            Text("Installed: \(controller.installedVersion?.description ?? "—"). Updating relaunches HellPad.")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            ScrollView {
-                Text(release.displayNotes)
-                    .font(.caption)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            if let appUpdate {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(HBConstants.appName) \(appUpdate.version.description) available")
+                        .font(.headline)
+                    Text("You have v\(HBConstants.appVersion). Opens the download page in your browser.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                notes(appUpdate.notes)
             }
-            .frame(maxHeight: 180)
-            .padding(8)
-            .background(Color.secondary.opacity(0.1))
-            .cornerRadius(6)
-            if !controller.status.isEmpty {
-                Text(controller.status)
+            if let release {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Stratagem data \(release.version.description) available")
+                        .font(.headline)
+                    Text("Installed: \(controller.installedVersion?.description ?? "—"). Updating relaunches HellPad.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                notes(release.displayNotes)
+                // the check's own "vX available" would repeat the headline. the space is always
+                // reserved: the panel is sized once, before any status shows
+                Text(controller.status.hasPrefix(release.version.description) ? "" : controller.status)
                     .font(.caption)
+                    .lineLimit(2, reservesSpace: true)
                     .foregroundColor(controller.status.hasPrefix("Update failed") ? .red : .secondary)
             }
             HStack {
                 Spacer()
                 Button("Later", action: onDismiss)
                     .keyboardShortcut(.cancelAction)
-                Button(controller.isBusy ? "Updating…" : "Update Now") {
-                    Task { try? await controller.applyUpdate(release) }
+                if appUpdate != nil {
+                    Button("Download HellPad") {
+                        NSWorkspace.shared.open(HBConstants.AppRelease.downloadPage)
+                        if release == nil { onDismiss() }
+                    }
                 }
-                .keyboardShortcut(.defaultAction)
+                if let release {
+                    Button(controller.isBusy ? "Updating…" : "Update Now") {
+                        Task { try? await controller.applyUpdate(release) }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
             }
             .disabled(controller.isBusy)
         }
         .padding(16)
         .frame(width: 380)
+    }
+
+    private func notes(_ text: String) -> some View {
+        ScrollView {
+            Text(text)
+                .font(.caption)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: appUpdate != nil && release != nil ? 110 : 180)
+        .padding(8)
+        .background(Color.secondary.opacity(0.1))
+        .cornerRadius(6)
     }
 }

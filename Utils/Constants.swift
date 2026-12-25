@@ -5,10 +5,14 @@ import SwiftUI
 enum HBConstants {
     // app name used as window title, application support folder, and frontmost-app check
     // must stay constant — changing it would orphan user_data.json on existing installs
-    static let appName = "HellPad"
+    nonisolated static let appName = "HellPad"
+
+    // from MARKETING_VERSION, so the version is only ever set in the project file
+    nonisolated static let appVersion =
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
 
     // MARK: - Key Codes
-    enum KeyCode {
+    nonisolated enum KeyCode {
         static let pause: CGKeyCode = CGKeyCode(kVK_ANSI_P)  // 0x23
         static let escape: CGKeyCode = CGKeyCode(kVK_Escape)  // 0x35
         static let zero: CGKeyCode = CGKeyCode(kVK_ANSI_0)
@@ -33,7 +37,7 @@ enum HBConstants {
     }
 
     // MARK: - Timing Delays
-    enum Timing {
+    nonisolated enum Timing {
         // Flash effects (TimeInterval for DispatchQueue, microseconds for usleep)
         static let flashDuration: TimeInterval = 0.15  // 150ms
 
@@ -92,15 +96,21 @@ enum HBConstants {
     }
 
     // MARK: - Icon Matching Weights (Debug mode weight tuning)
-    enum MatchWeightDefaults {
+    nonisolated enum MatchWeightDefaults {
         static let iou: Double = 0.40
         static let color: Double = 0.05
         static let hash: Double = 0.15
         static let fp: Double = 0.40
     }
 
+    // MARK: - App updates
+    nonisolated enum AppRelease {
+        static let releasesAPI = URL(string: "https://api.github.com/repos/k33bs/HellPad/releases/latest")!
+        static let downloadPage = URL(string: "https://github.com/k33bs/HellPad/releases/latest")!
+    }
+
     // MARK: - Stratagem Data (bundled zip + GitHub release updates)
-    enum StratagemData {
+    nonisolated enum StratagemData {
         // version of JsonData/stratagems.zip in this build. rewritten by scripts/sync_stratagems.py — keep the format `"vX.Y.Z"`
         static let bundledVersion = "v1.0.11"
         static let releasesAPI = URL(string: "https://api.github.com/repos/k33bs/Helldivers-2-Stratagem-JSON-Generator/releases/latest")!

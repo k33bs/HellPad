@@ -36,23 +36,23 @@ A native macOS application for executing HELLDIVERS™ 2 stratagems via customiz
 
 ## System Requirements
 
-- **macOS 13.0 or later**
-- **Xcode 15+** (for building from source)
+- **macOS 13.5 or later**
+- **Xcode 26+** (for building from source)
 - **Accessibility permissions** (required for global hotkeys)
 
 ## Installation
 
 ### Download Pre-Built App
 
-1. Download the latest `HellPad-v1.2.1.zip` from [Releases](https://github.com/k33bs/HellPad/releases)
+1. Download the latest `HellPad-v1.2.2.zip` from [Releases](https://github.com/k33bs/HellPad/releases)
 2. Unzip and move HellPad.app to your Applications folder
-3. **Important:** Right-click HellPad.app → "Open" (first time only)
-   - You'll see "unidentified developer" warning
-   - Click "Open" to confirm
-   - This is normal for unsigned apps
+3. **Important:** the first time you open HellPad, macOS blocks it
+   - macOS 15 or later: open HellPad.app once, then go to System Settings → Privacy & Security and click "Open Anyway"
+   - macOS 13 and 14: right-click HellPad.app → "Open", then click "Open" to confirm
+   - This is normal for apps without an Apple Developer ID
 4. Grant Accessibility permissions when prompted
 
-> **Note:** The app is unsigned to protect developer privacy. macOS will warn you on first launch - this is expected for open-source apps.
+> **Note:** The app is signed with its own certificate instead of an Apple Developer ID to protect developer privacy. macOS will warn you on first launch - this is expected for open-source apps.
 
 ### Build from Source
 
@@ -185,9 +185,9 @@ Grant permissions in:
 
 ### Updating the App
 
-When you install a new release or rebuild locally, macOS treats it as a new application and Accessibility permissions must be re-granted. This is normal behavior for unsigned apps.
+Releases from v1.2.2 on are all signed with the same certificate, so macOS should keep the Accessibility permission when you update. Coming from v1.2.1 or older, or when you rebuild locally, macOS treats HellPad as a new application and the permission must be granted again.
 
-**To update:**
+**To update when the permission must be granted again:**
 
 1. Replace the app with the new version (download new release or rebuild)
 2. Launch the app - it will show an Accessibility permission alert
@@ -230,6 +230,15 @@ No icon files or Xcode project edits are needed — the zip is the only data art
 Developed for the HELLDIVERS™ 2 community.
 
 ## Version History
+
+### v1.2.2
+- Holding a hotkey no longer fires the stratagem again and again
+- Hotkeys run on their own thread: they keep working, and never delay your keyboard, while HellPad's window is busy
+- HellPad tells you once at startup when a new version is available (links to the download page)
+- Loadout reading from the screen uses ScreenCaptureKit on macOS 14 and later
+- Releases are now signed with one certificate, so later updates should no longer ask for Accessibility permission again
+- Fixed a rare crash at the end of a combo, and the pause screen now says Ctrl+P
+- Stratagem data with duplicate names is rejected instead of crashing the app
 
 ### v1.2.1
 - Bundled stratagem data v1.0.11 (117 stratagems)

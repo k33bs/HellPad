@@ -4,13 +4,13 @@ import CryptoKit
 import Foundation
 import os.log
 
-private let logger = Logger(subsystem: "com.hellpad.app", category: "stratagem-data")
+private nonisolated let logger = Logger(subsystem: "com.hellpad.app", category: "stratagem-data")
 
 // MARK: - DataVersion
 
 /// numeric semver-ish version parsed from tags like "v1.0.10". compares component-wise so
 /// v1.0.10 > v1.0.9; a shorter version is padded with zeros so "1.0" == "v1.0.0".
-struct DataVersion: Comparable, Sendable, CustomStringConvertible {
+nonisolated struct DataVersion: Comparable, Sendable, CustomStringConvertible {
     let components: [Int]
 
     init?(_ string: String) {
@@ -40,7 +40,7 @@ struct DataVersion: Comparable, Sendable, CustomStringConvertible {
 
 /// owns the on-disk stratagem data: the extracted `stratagems/` dir that the app reads from,
 /// plus the kept zips used for rollback. all functions are synchronous and file-system only.
-enum StratagemDataStore {
+nonisolated enum StratagemDataStore {
     enum StoreError: LocalizedError {
         case bundledZipMissing
         case unzipFailed(Int32)
@@ -176,7 +176,7 @@ enum StratagemDataStore {
         try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tmp) }
 
-        // ponytail: /usr/bin/unzip instead of a zip library — no Foundation zip API, app isn't sandboxed
+        // /usr/bin/unzip instead of a zip library — no Foundation zip API, app isn't sandboxed
         let unzip = Process()
         unzip.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
         unzip.arguments = ["-o", "-q", zipURL.path, "-d", tmp.path]
@@ -191,6 +191,10 @@ enum StratagemDataStore {
         guard let data = try? Data(contentsOf: json),
               let list = try? JSONDecoder().decode([Stratagem].self, from: data), !list.isEmpty else {
             throw StoreError.invalidArchive("stratagems.json missing or undecodable")
+        }
+        // names are the identity everywhere (lookup, loadouts, icons)
+        guard Set(list.map(\.name)).count == list.count else {
+            throw StoreError.invalidArchive("stratagems.json has duplicate names")
         }
         let icons = tmp.appendingPathComponent("icons")
         guard let entries = try? fm.contentsOfDirectory(atPath: icons.path),
@@ -229,7 +233,7 @@ enum StratagemDataStore {
 // MARK: - StratagemRelease
 
 /// one GitHub release of the generator repo, reduced to what the app needs
-struct StratagemRelease: Sendable {
+nonisolated struct StratagemRelease: Sendable {
     let version: DataVersion
     let tag: String
     let notes: String
@@ -268,7 +272,9 @@ struct StratagemRelease: Sendable {
     }
 
     /// plain text for display: drops the SHA256 section, strips `#` headings and `**` bold markers
-    var displayNotes: String {
+    var displayNotes: String { Self.plainText(notes) }
+
+    static func plainText(_ notes: String) -> String {
         let cut = notes.range(of: "### SHA256").map { String(notes[..<$0.lowerBound]) } ?? notes
         return cut
             .components(separatedBy: "\n")
@@ -279,6 +285,28 @@ struct StratagemRelease: Sendable {
             }
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+// MARK: - AppUpdate
+
+/// a HellPad release newer than the running app. HellPad only points to the download page,
+/// it never replaces itself.
+nonisolated struct AppUpdate: Sendable {
+    let version: DataVersion
+    let notes: String
+
+    private struct GitHubRelease: Decodable {
+        let tag_name: String
+        let body: String?
+    }
+
+    /// nil when `data` describes a release that isn't newer than `current`
+    static func parse(_ data: Data, current: String) throws -> AppUpdate? {
+        let gh = try JSONDecoder().decode(GitHubRelease.self, from: data)
+        guard let latest = DataVersion(gh.tag_name) else { throw StratagemRelease.ParseError.badTag(gh.tag_name) }
+        guard let installed = DataVersion(current), latest > installed else { return nil }
+        return AppUpdate(version: latest, notes: StratagemRelease.plainText(gh.body ?? ""))
     }
 }
 
@@ -345,6 +373,17 @@ final class StratagemDataController: ObservableObject {
         }
     }
 
+    /// nil when the app is current or the check failed (logged, never shown)
+    func checkForAppUpdate() async -> AppUpdate? {
+        do {
+            let data = try await Self.fetch(HBConstants.AppRelease.releasesAPI)
+            return try AppUpdate.parse(data, current: HBConstants.appVersion)
+        } catch {
+            logger.info("App update check failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     func applyUpdate(_ release: StratagemRelease) async throws {
         try await run(label: "Downloading \(release.version.description)…") {
             let zip = try await Self.download(release)
@@ -387,12 +426,16 @@ final class StratagemDataController: ObservableObject {
     // MARK: network (nonisolated: pure functions, safe to call from any task)
 
     nonisolated static func fetchLatestRelease() async throws -> StratagemRelease {
-        var request = URLRequest(url: HBConstants.StratagemData.releasesAPI, timeoutInterval: 10)
+        try StratagemRelease.parse(await fetch(HBConstants.StratagemData.releasesAPI))
+    }
+
+    private nonisolated static func fetch(_ url: URL) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw NetError.httpStatus(code) }
-        return try StratagemRelease.parse(data)
+        return data
     }
 
     nonisolated static func download(_ release: StratagemRelease) async throws -> URL {
@@ -431,7 +474,7 @@ final class StratagemDataController: ObservableObject {
 // MARK: - Debug self-checks
 
 #if DEBUG
-extension StratagemDataStore {
+nonisolated extension StratagemDataStore {
     /// the smallest runnable check that fails if version compare, release parsing or note stripping break
     static func runSelfChecks() {
         assert(DataVersion("v1.0.10")! > DataVersion("v1.0.9")!)
@@ -447,6 +490,11 @@ extension StratagemDataStore {
         assert(release.version == DataVersion("v9.9.9")!)
         assert(release.sha256 == sha)
         assert(release.displayNotes == "v9.9.9\n\nNew\n- Thing")
+
+        let app = Data(#"{"tag_name":"v1.10.0","body":"**Fixed** - Thing"}"#.utf8)
+        assert(try! AppUpdate.parse(app, current: "1.9.9")?.notes == "Fixed - Thing")
+        assert(try! AppUpdate.parse(app, current: "1.10.0") == nil)
+        assert(try! AppUpdate.parse(app, current: "1.11.0") == nil)
         logger.debug("StratagemDataStore self-checks passed")
     }
 }
