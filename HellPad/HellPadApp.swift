@@ -507,7 +507,8 @@ struct UpdatePromptView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(HBConstants.appName) \(appUpdate.version.description) available")
                         .font(.headline)
-                    Text("You have v\(HBConstants.appVersion). Opens the download page in your browser.")
+                    Text("You have v\(HBConstants.appVersion). " + (controller.canInstall(appUpdate)
+                        ? "Updating relaunches HellPad." : "Opens the download page in your browser."))
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -522,25 +523,24 @@ struct UpdatePromptView: View {
                         .foregroundColor(.secondary)
                 }
                 notes(release.displayNotes)
-                // the check's own "vX available" would repeat the headline. the space is always
-                // reserved: the panel is sized once, before any status shows
-                Text(controller.status.hasPrefix(release.version.description) ? "" : controller.status)
-                    .font(.caption)
-                    .lineLimit(2, reservesSpace: true)
-                    .foregroundColor(controller.status.hasPrefix("Update failed") ? .red : .secondary)
             }
+            // results of the startup check ("· checked 12:00:00") would only repeat the headlines. the
+            // space is always reserved: the panel is sized once, before any status shows
+            Text(controller.status.contains("· checked") ? "" : controller.status)
+                .font(.caption)
+                .lineLimit(2, reservesSpace: true)
+                .foregroundColor(controller.status.hasPrefix("Update failed") ? .red : .secondary)
             HStack {
                 Spacer()
                 Button("Later", action: onDismiss)
                     .keyboardShortcut(.cancelAction)
-                if appUpdate != nil {
-                    Button("Download HellPad") {
-                        NSWorkspace.shared.open(HBConstants.AppRelease.downloadPage)
+                if let appUpdate {
+                    AppUpdateButton(update: appUpdate, controller: controller) {
                         if release == nil { onDismiss() }
                     }
                 }
                 if let release {
-                    Button(controller.isBusy ? "Updating…" : "Update Now") {
+                    Button("Update Data") {
                         Task { try? await controller.applyUpdate(release) }
                     }
                     .keyboardShortcut(.defaultAction)

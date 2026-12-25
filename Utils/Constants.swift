@@ -107,6 +107,11 @@ enum HBConstants {
     nonisolated enum AppRelease {
         static let releasesAPI = URL(string: "https://api.github.com/repos/k33bs/HellPad/releases/latest")!
         static let downloadPage = URL(string: "https://github.com/k33bs/HellPad/releases/latest")!
+        static let maxDownloadBytes = 100_000_000
+        // every release is signed with this certificate. an update signed with anything else is refused,
+        // so changing the certificate cuts off updates for everyone on an older version
+        static let signingRequirement =
+            #"identifier "de.lolco.HellPad" and certificate leaf = H"d39e2b2ef9b48eac73945fd71a1e74f8fb700c99""#
     }
 
     // MARK: - Stratagem Data (bundled zip + GitHub release updates)

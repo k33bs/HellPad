@@ -36,7 +36,7 @@ A native macOS application for executing HELLDIVERS™ 2 stratagems via customiz
 
 ## System Requirements
 
-- **macOS 13.5 or later**
+- **macOS 13.5 or later** on Apple Silicon (the download has no Intel version)
 - **Xcode 26+** (for building from source)
 - **Accessibility permissions** (required for global hotkeys)
 
@@ -44,7 +44,7 @@ A native macOS application for executing HELLDIVERS™ 2 stratagems via customiz
 
 ### Download Pre-Built App
 
-1. Download the latest `HellPad-v1.2.2.zip` from [Releases](https://github.com/k33bs/HellPad/releases)
+1. Download the latest `HellPad-v1.3.0.zip` from [Releases](https://github.com/k33bs/HellPad/releases)
 2. Unzip and move HellPad.app to your Applications folder
 3. **Important:** the first time you open HellPad, macOS blocks it
    - macOS 15 or later: open HellPad.app once, then go to System Settings → Privacy & Security and click "Open Anyway"
@@ -144,7 +144,7 @@ Press any of the assigned keys (default: T, Y, H, N, U, J, M, K) to execute the 
 
 Stratagem sequences and icons ship inside the app but are installed to `~/Library/Application Support/HellPad/stratagems/` and can be updated independently.
 
-- On startup HellPad checks GitHub for a newer data release. If one exists, a small floating panel shows the release notes with **Update Now** / **Later**. It never steals focus or blocks hotkeys, so it is safe if you are already in a mission. Updating downloads the zip, verifies its SHA256, installs it and relaunches HellPad.
+- On startup HellPad checks GitHub for a newer data release. If one exists, a small floating panel shows the release notes with **Update Data** / **Later**. It never steals focus or blocks hotkeys, so it is safe if you are already in a mission. Updating downloads the zip, verifies its SHA256, installs it and relaunches HellPad.
 - **Settings → Data** shows the installed, bundled and previous versions, with **Check Now**, **Revert to Previous** and **Reset to Bundled**. Every apply relaunches the app.
 - Offline? Nothing happens — the bundled data keeps working.
 
@@ -184,6 +184,10 @@ Grant permissions in:
 3. Code sign with your developer certificate
 
 ### Updating the App
+
+From v1.3.0 on, HellPad offers new versions at startup and in **Settings → Data**, and installs them with one click. It only accepts downloads signed with HellPad's own certificate. If HellPad can't write to the folder it is in, it links to the download page instead. Moving HellPad to a folder you can write to, usually Applications, fixes that.
+
+**Updating by hand:**
 
 Releases from v1.2.2 on are all signed with the same certificate, so macOS should keep the Accessibility permission when you update. Coming from v1.2.1 or older, or when you rebuild locally, macOS treats HellPad as a new application and the permission must be granted again.
 
@@ -230,6 +234,12 @@ No icon files or Xcode project edits are needed — the zip is the only data art
 Developed for the HELLDIVERS™ 2 community.
 
 ## Version History
+
+### v1.3.0
+- HellPad can update itself: one click in the startup window or in Settings → Data downloads the new version, checks its signature, installs it and relaunches. Your settings stay, and macOS should keep the Accessibility permission
+- The previous version is kept as `~/Library/Application Support/HellPad/HellPad.previous.zip` and put back automatically if the new one doesn't start
+- Settings → Data shows the app version, and Check Now also looks for a new HellPad
+- Revert to Previous no longer offers stratagem data older than what ships with the app, which was undone at the next launch
 
 ### v1.2.2
 - Holding a hotkey no longer fires the stratagem again and again

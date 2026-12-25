@@ -804,13 +804,22 @@ struct DataTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Stratagem sequences and icons come from the generator's GitHub releases. HellPad checks once at startup; applying an update, revert or reset relaunches the app.")
+            Text("HellPad checks GitHub once at startup for new versions of the app and of the stratagem data. Applying an update, revert or reset relaunches the app.")
                 .font(.caption)
                 .foregroundColor(.secondary)
 
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 GridRow {
-                    Text("Installed").foregroundColor(.secondary)
+                    Text("HellPad").foregroundColor(.secondary)
+                    HStack {
+                        Text("v\(HBConstants.appVersion)" + (controller.appCheckResult.isEmpty ? "" : " · \(controller.appCheckResult)"))
+                        if let update = controller.availableAppUpdate {
+                            AppUpdateButton(update: update, controller: controller)
+                        }
+                    }
+                }
+                GridRow {
+                    Text("Stratagem data").foregroundColor(.secondary)
                     Text("\(label(controller.installedVersion)) · \(stratagemCount) stratagems")
                 }
                 GridRow {
@@ -826,7 +835,11 @@ struct DataTabView: View {
 
             HStack {
                 Button("Check Now") {
-                    Task { _ = await controller.checkForUpdate() }
+                    Task {
+                        async let app = controller.checkForAppUpdate()
+                        async let data = controller.checkForUpdate()
+                        _ = await (app, data)
+                    }
                 }
                 if let release = controller.availableRelease {
                     Button("Update to \(release.version.description)") {
@@ -889,6 +902,30 @@ struct DataTabView: View {
 
     private func label(_ version: DataVersion?) -> String {
         version?.description ?? "—"
+    }
+}
+
+// MARK: - App Update Button
+
+/// installs a newer HellPad in place, or opens the download page where that isn't possible
+struct AppUpdateButton: View {
+    let update: AppUpdate
+    @ObservedObject var controller: StratagemDataController
+    var onOpenPage: () -> Void = {}
+
+    var body: some View {
+        if controller.canInstall(update) {
+            Button("Update HellPad") {
+                Task { try? await controller.applyAppUpdate(update) }
+            }
+            .disabled(controller.isBusy)
+        } else {
+            Button("Download HellPad") {
+                NSWorkspace.shared.open(HBConstants.AppRelease.downloadPage)
+                onOpenPage()
+            }
+            .disabled(controller.isBusy)
+        }
     }
 }
 

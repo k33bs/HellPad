@@ -115,7 +115,11 @@ nonisolated enum StratagemDataStore {
 
     /// installs the bundled zip when nothing is installed or the bundle is newer than what is
     static func seedIfNeeded() throws {
-        if let installed = installedVersion, installed >= bundledVersion { return }
+        if let installed = installedVersion, installed >= bundledVersion {
+            // the app may have been updated after its data was, which leaves older zips behind
+            pruneZipsOlderThanBundle()
+            return
+        }
         logger.info("Seeding stratagem data \(bundledVersion.description) from bundle (installed: \(installedVersion?.description ?? "none"))")
         try installBundled()
     }
@@ -126,8 +130,12 @@ nonisolated enum StratagemDataStore {
         guard let zip = bundledZipURL else { throw StoreError.bundledZipMissing }
         try install(zipURL: zip, version: bundledVersion)
         try rotateCurrentToPrevious()
-        // a kept zip older than the bundle is a trap: reverting to it would be undone by the next
-        // launch's seedIfNeeded. this happens when an app update ships a newer bundle over a download.
+        pruneZipsOlderThanBundle()
+    }
+
+    /// a kept zip older than the bundle is a trap: reverting to it would be undone by the next
+    /// launch's seedIfNeeded. this happens when an app update ships a newer bundle over a download.
+    private static func pruneZipsOlderThanBundle() {
         for zipURL in [currentZipURL, previousZipURL] {
             if let v = readVersion(sidecar(zipURL)), v < bundledVersion {
                 try? FileManager.default.removeItem(at: zipURL)
@@ -288,28 +296,6 @@ nonisolated struct StratagemRelease: Sendable {
     }
 }
 
-// MARK: - AppUpdate
-
-/// a HellPad release newer than the running app. HellPad only points to the download page,
-/// it never replaces itself.
-nonisolated struct AppUpdate: Sendable {
-    let version: DataVersion
-    let notes: String
-
-    private struct GitHubRelease: Decodable {
-        let tag_name: String
-        let body: String?
-    }
-
-    /// nil when `data` describes a release that isn't newer than `current`
-    static func parse(_ data: Data, current: String) throws -> AppUpdate? {
-        let gh = try JSONDecoder().decode(GitHubRelease.self, from: data)
-        guard let latest = DataVersion(gh.tag_name) else { throw StratagemRelease.ParseError.badTag(gh.tag_name) }
-        guard let installed = DataVersion(current), latest > installed else { return nil }
-        return AppUpdate(version: latest, notes: StratagemRelease.plainText(gh.body ?? ""))
-    }
-}
-
 // MARK: - StratagemDataController
 
 /// glue between the store, the network and the UI (startup prompt + Settings › Data tab).
@@ -317,13 +303,15 @@ nonisolated struct AppUpdate: Sendable {
 @MainActor
 final class StratagemDataController: ObservableObject {
     enum NetError: LocalizedError {
-        case httpStatus(Int), tooLarge(Int), checksumMismatch, relaunchFailed(String)
+        case httpStatus(Int), tooLarge(Int, limit: Int), checksumMismatch, relaunchFailed(String), newAppFailed(String), newAppFailedNoBackup(String)
         var errorDescription: String? {
             switch self {
             case .httpStatus(let c): return "GitHub returned HTTP \(c)."
-            case .tooLarge(let n): return "Download is \(n / 1_000_000) MB, over the \(HBConstants.StratagemData.maxDownloadBytes / 1_000_000) MB limit."
+            case .tooLarge(let n, let limit): return "Download is \(n / 1_000_000) MB, over the \(limit / 1_000_000) MB limit."
+            case .newAppFailed(let why): return "Update failed: the new version didn't start (\(why)). The previous one is back."
+            case .newAppFailedNoBackup(let why): return "Update failed: the new version didn't start (\(why)). Please download HellPad again."
             case .checksumMismatch: return "Downloaded file does not match the release SHA256."
-            case .relaunchFailed(let why): return "Data installed, but relaunch failed (\(why)). Quit and reopen HellPad."
+            case .relaunchFailed(let why): return "Installed, but relaunch failed (\(why)). Quit and reopen HellPad."
             }
         }
     }
@@ -332,6 +320,9 @@ final class StratagemDataController: ObservableObject {
     @Published private(set) var previousVersion: DataVersion?
     @Published private(set) var previousIsBundle = false
     @Published private(set) var availableRelease: StratagemRelease?
+    @Published private(set) var availableAppUpdate: AppUpdate?
+    @Published private(set) var appCheckResult = ""  // shown next to the app version
+    @Published private var appInstallFailed = false
     @Published private(set) var status = ""
     @Published private(set) var isBusy = false
     let bundledVersion = StratagemDataStore.bundledVersion
@@ -360,11 +351,11 @@ final class StratagemDataController: ObservableObject {
             _ = try? await minimumVisible
             if let installed = installedVersion, release.version <= installed {
                 availableRelease = nil
-                status = "Up to date (\(installed.description)) \(checked)"
+                status = "Stratagem data is up to date \(checked)"
                 return nil
             }
             availableRelease = release
-            status = "\(release.version.description) available \(checked)"
+            status = "Stratagem data \(release.version.description) available \(checked)"
             return release
         } catch {
             status = "Check failed: \(error.localizedDescription) \(checked)"
@@ -373,20 +364,50 @@ final class StratagemDataController: ObservableObject {
         }
     }
 
-    /// nil when the app is current or the check failed (logged, never shown)
+    /// nil when the app is current or the check failed (shown in Settings, never prompted)
     func checkForAppUpdate() async -> AppUpdate? {
         do {
             let data = try await Self.fetch(HBConstants.AppRelease.releasesAPI)
-            return try AppUpdate.parse(data, current: HBConstants.appVersion)
+            availableAppUpdate = try AppUpdate.parse(data, current: HBConstants.appVersion)
+            appCheckResult = availableAppUpdate.map { "\($0.version.description) available" } ?? "up to date"
+            return availableAppUpdate
         } catch {
+            appCheckResult = "check failed"
             logger.info("App update check failed: \(error.localizedDescription)")
             return nil
         }
     }
 
+    /// false when HellPad can't replace itself where it is, or just failed to; the UI then links to
+    /// the download page
+    func canInstall(_ update: AppUpdate) -> Bool {
+        !appInstallFailed && update.assetURL != nil && AppInstaller.canReplace(Bundle.main.bundleURL)
+    }
+
+    func applyAppUpdate(_ update: AppUpdate) async throws {
+        guard !isBusy, let assetURL = update.assetURL else { return }
+        let app = Bundle.main.bundleURL
+        do {
+            try await run(label: "Downloading HellPad \(update.version.description)…", installed: "HellPad \(update.version.description)") {
+                let zip = try await Self.download(
+                    assetURL, sha256: update.sha256, limit: HBConstants.AppRelease.maxDownloadBytes,
+                    as: "hellpad-app-\(update.version.description).zip")
+                defer { try? FileManager.default.removeItem(at: zip) }
+                try await Task.detached(priority: .userInitiated) {
+                    try AppInstaller.install(zipURL: zip, version: update.version, replacing: app)
+                }.value
+            }
+        } catch {
+            appInstallFailed = true
+            throw error
+        }
+    }
+
     func applyUpdate(_ release: StratagemRelease) async throws {
         try await run(label: "Downloading \(release.version.description)…") {
-            let zip = try await Self.download(release)
+            let zip = try await Self.download(
+                release.assetURL, sha256: release.sha256, limit: HBConstants.StratagemData.maxDownloadBytes,
+                as: "hellpad-stratagems-\(release.version.description).zip")
             defer { try? FileManager.default.removeItem(at: zip) }
             try await Task.detached(priority: .userInitiated) {
                 try StratagemDataStore.installDownloaded(zipURL: zip, version: release.version)
@@ -406,8 +427,9 @@ final class StratagemDataController: ObservableObject {
         }
     }
 
-    /// shared busy/status/relaunch wrapper for the three apply paths
-    private func run(label: String, _ work: () async throws -> Void) async throws {
+    /// shared busy/status/relaunch wrapper for everything that installs
+    private func run(label: String, installed: String? = nil, _ work: () async throws -> Void) async throws {
+        guard !isBusy else { return }
         isBusy = true
         status = label
         do {
@@ -415,12 +437,12 @@ final class StratagemDataController: ObservableObject {
         } catch {
             isBusy = false
             status = "Update failed: \(error.localizedDescription)"
-            logger.error("Stratagem data operation failed: \(error.localizedDescription)")
+            logger.error("Update failed: \(error.localizedDescription)")
             throw error
         }
         refreshVersions()
-        status = "Installed \(installedVersion?.description ?? "?") — relaunching"
-        relaunch()
+        status = "Installed \(installed ?? installedVersion?.description ?? "?") — relaunching"
+        relaunch(restoringAppOnFailure: installed != nil)
     }
 
     // MARK: network (nonisolated: pure functions, safe to call from any task)
@@ -438,22 +460,22 @@ final class StratagemDataController: ObservableObject {
         return data
     }
 
-    nonisolated static func download(_ release: StratagemRelease) async throws -> URL {
-        let (data, response) = try await URLSession.shared.data(from: release.assetURL)
+    private nonisolated static func download(_ source: URL, sha256: String?, limit: Int, as name: String) async throws -> URL {
+        let (data, response) = try await URLSession.shared.data(from: source)
         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw NetError.httpStatus(code) }
-        guard data.count <= HBConstants.StratagemData.maxDownloadBytes else { throw NetError.tooLarge(data.count) }
-        if let expected = release.sha256 {
+        guard data.count <= limit else { throw NetError.tooLarge(data.count, limit: limit) }
+        if let expected = sha256 {
             let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             guard digest == expected else { throw NetError.checksumMismatch }
         }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hellpad-stratagems-\(release.tag).zip")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)-\(name)")
         try data.write(to: url, options: .atomic)
         return url
     }
 
     /// launches a second instance from the same bundle path (Accessibility grant survives), then quits this one
-    private func relaunch() {
+    private func relaunch(restoringAppOnFailure: Bool) {
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
@@ -461,7 +483,16 @@ final class StratagemDataController: ObservableObject {
                 if let error {
                     // keep running on the freshly installed data rather than leaving the user with no app
                     self.isBusy = false
-                    self.status = NetError.relaunchFailed(error.localizedDescription).localizedDescription
+                    let why = error.localizedDescription
+                    let failure: NetError
+                    if restoringAppOnFailure {
+                        self.appInstallFailed = true
+                        let restored = (try? AppInstaller.restoreBackup(replacing: Bundle.main.bundleURL)) != nil
+                        failure = restored ? .newAppFailed(why) : .newAppFailedNoBackup(why)
+                    } else {
+                        failure = .relaunchFailed(why)
+                    }
+                    self.status = failure.localizedDescription
                     logger.error("Relaunch failed: \(error.localizedDescription)")
                     return
                 }
@@ -491,8 +522,9 @@ nonisolated extension StratagemDataStore {
         assert(release.sha256 == sha)
         assert(release.displayNotes == "v9.9.9\n\nNew\n- Thing")
 
-        let app = Data(#"{"tag_name":"v1.10.0","body":"**Fixed** - Thing"}"#.utf8)
-        assert(try! AppUpdate.parse(app, current: "1.9.9")?.notes == "Fixed - Thing")
+        let app = Data(#"{"tag_name":"v1.10.0","body":"**Fixed** - Thing","assets":[{"name":"HellPad-v1.10.0.zip","browser_download_url":"https://example.com/a.zip","digest":"sha256:ab"}]}"#.utf8)
+        let update = try! AppUpdate.parse(app, current: "1.9.9")!
+        assert(update.notes == "Fixed - Thing" && update.assetURL != nil && update.sha256 == "ab")
         assert(try! AppUpdate.parse(app, current: "1.10.0") == nil)
         assert(try! AppUpdate.parse(app, current: "1.11.0") == nil)
         logger.debug("StratagemDataStore self-checks passed")
