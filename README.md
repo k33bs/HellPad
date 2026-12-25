@@ -44,7 +44,7 @@ A native macOS application for executing HELLDIVERS™ 2 stratagems via customiz
 
 ### Download Pre-Built App
 
-1. Download the latest `HellPad-v1.2.0.zip` from [Releases](https://github.com/k33bs/HellPad/releases)
+1. Download the latest `HellPad-v1.2.1.zip` from [Releases](https://github.com/k33bs/HellPad/releases)
 2. Unzip and move HellPad.app to your Applications folder
 3. **Important:** Right-click HellPad.app → "Open" (first time only)
    - You'll see "unidentified developer" warning
@@ -225,9 +225,17 @@ No icon files or Xcode project edits are needed — the zip is the only data art
 
 **SVG Source:** [Helldivers-2-Stratagems-icons-svg](https://github.com/nvigneux/Helldivers-2-Stratagems-icons-svg) by Nicolas Vigneux
 
+**Additional Icons:** Shield Piercer, Stone Burner, Buzzard Napalm Barrage and Buzzard Mini-Nuke Strike icons traced by Dogo314 for [helldivers.wiki.gg](https://helldivers.wiki.gg), [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), colors adjusted; Buzzard Rearm is adapted from the same artwork
+
 Developed for the HELLDIVERS™ 2 community.
 
 ## Version History
+
+### v1.2.1
+- Bundled stratagem data v1.0.11 (117 stratagems)
+- Added 9 stratagems: AMW-20 Apex, LAS-44 Nova, BOM-30 Stone Burner, DI-2 Shield Piercer, Buzzard Napalm Barrage, Buzzard Mini-Nuke Strike, Buzzard Rearm, Eagle Gas Strike, TD-110 Maelstrom
+- Corrected the Illumination Flare input sequence
+- Fixed hotkeys staying dead until a restart after macOS disabled the keyboard event tap
 
 ### v1.2.0
 

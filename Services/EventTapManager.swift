@@ -52,6 +52,17 @@ class EventTapManager {
             callback: { (proxy, type, event, refcon) -> Unmanaged<CGEvent>? in
                 let manager = Unmanaged<EventTapManager>.fromOpaque(refcon!).takeUnretainedValue()
 
+                // the system disables a tap whose callback runs late (main thread stalled). without
+                // re-enabling it, every hotkey stops until HellPad is restarted. skipped when
+                // Accessibility was revoked, so a tap without permission can't hold up input.
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let tap = manager.eventTap, AXIsProcessTrusted() {
+                        CGEvent.tapEnable(tap: tap, enable: true)
+                        logger.error("Event tap disabled by the system (\(type == .tapDisabledByTimeout ? "timeout" : "user input", privacy: .public)), re-enabled")
+                    }
+                    return Unmanaged.passUnretained(event)
+                }
+
                 // Get the current combo key code (thread-safe)
                 manager.comboKeyStateLock.lock()
                 let comboKey = manager._comboKeyCode
